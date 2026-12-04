@@ -1,6 +1,7 @@
 import { app, BrowserWindow, ipcMain, dialog, Menu, nativeImage, session as electronSession } from 'electron'
 import path from 'node:path'
 import fs from 'node:fs'
+import zlib from 'node:zlib'
 import { spawn, type ChildProcess } from 'node:child_process'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { createRequire } from 'node:module'
@@ -209,9 +210,10 @@ async function probeEncoder(): Promise<EncoderName> {
 // menu bar so these are no-ops on that platform.
 ipcMain.handle('get-recents', async (): Promise<string[]> => readRecents())
 /** Pull `preview.png` out of a .vpost without reading the whole file (a
- *  project with video can be hundreds of MB). The archive is STORE-only zip
- *  written by src/lib/zip.ts: read the directory at the tail, then just the
- *  one entry. Null when there's no preview or the file isn't readable. */
+ *  project with video can be hundreds of MB). src/lib/zip.ts writes STORE
+ *  entries; a file rewritten by another tool may DEFLATE them. Read the
+ *  directory at the tail, then just the one entry. Null when there's no
+ *  preview or the file isn't readable. */
 async function readVpostPreview(filePath: string): Promise<Uint8Array | null> {
   let fh: fs.promises.FileHandle | null = null
   try {
@@ -235,6 +237,7 @@ async function readVpostPreview(filePath: string): Promise<Uint8Array | null> {
     for (let i = 0; i < count && p + 46 <= cd.length; i++) {
       if (cd.readUInt32LE(p) !== 0x02014b50) return null
       const method = cd.readUInt16LE(p + 10)
+      const compSize = cd.readUInt32LE(p + 20)
       const dataSize = cd.readUInt32LE(p + 24)
       const nameLen = cd.readUInt16LE(p + 28)
       const extraLen = cd.readUInt16LE(p + 30)
@@ -242,14 +245,16 @@ async function readVpostPreview(filePath: string): Promise<Uint8Array | null> {
       const localOffset = cd.readUInt32LE(p + 42)
       const name = cd.toString('utf8', p + 46, p + 46 + nameLen)
       if (name === 'preview.png') {
-        if (method !== 0 || dataSize === 0 || dataSize > 8 * 1024 * 1024) return null
+        if (method !== 0 && method !== 8) return null
+        if (dataSize === 0 || dataSize > 8 * 1024 * 1024 || compSize > 8 * 1024 * 1024) return null
         const lfh = Buffer.alloc(30)
         await fh.read(lfh, 0, 30, localOffset)
         if (lfh.readUInt32LE(0) !== 0x04034b50) return null
         const start = localOffset + 30 + lfh.readUInt16LE(26) + lfh.readUInt16LE(28)
-        const data = Buffer.alloc(dataSize)
-        await fh.read(data, 0, dataSize, start)
-        return new Uint8Array(data)
+        const stored = Buffer.alloc(compSize)
+        await fh.read(stored, 0, compSize, start)
+        const data = method === 8 ? zlib.inflateRawSync(stored, { maxOutputLength: dataSize }) : stored
+        return data.length === dataSize ? new Uint8Array(data) : null
       }
       p += 46 + nameLen + extraLen + commentLen
     }

@@ -153,8 +153,8 @@ export interface DeserializedProject {
   assetBlobs: Map<string, Blob>
 }
 
-export function deserializeProject(buffer: Uint8Array): DeserializedProject {
-  const entries = readZip(buffer)
+export async function deserializeProject(buffer: Uint8Array): Promise<DeserializedProject> {
+  const entries = await readZip(buffer)
   const manifestEntry = entries.find((e) => e.name === 'project.json')
   if (!manifestEntry) throw new Error('Not a .vpost file: missing project.json')
 

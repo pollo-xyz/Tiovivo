@@ -1,5 +1,5 @@
 /**
- * Minimal ZIP builder — no dependencies.
+ * Minimal ZIP writer and reader — no dependencies.
  * Creates an uncompressed (STORE) zip from a list of named blobs.
  */
 
@@ -122,12 +122,22 @@ export interface ZipEntry {
   data: Uint8Array
 }
 
+const STORE = 0
+const DEFLATE = 8
+
+/** Raw DEFLATE (zip method 8) through the platform's native decoder. */
+async function inflateRaw(data: Uint8Array): Promise<Uint8Array> {
+  const stream = new Blob([data as BlobPart]).stream().pipeThrough(new DecompressionStream('deflate-raw'))
+  return new Uint8Array(await new Response(stream).arrayBuffer())
+}
+
 /**
- * Minimal STORE-only ZIP reader. Supports the format produced by createZip
- * above (no compression, no encryption, no zip64). Throws on malformed input
- * or any compressed entry.
+ * Minimal ZIP reader. Reads what createZip above writes (STORE), and also
+ * DEFLATE entries: other tools that rewrite a file inside a .vpost
+ * (project.json, say) usually compress it. No encryption, no zip64.
+ * Rejects on malformed input or any other compression method.
  */
-export function readZip(buffer: Uint8Array): ZipEntry[] {
+export async function readZip(buffer: Uint8Array): Promise<ZipEntry[]> {
   const dv = new DataView(buffer.buffer, buffer.byteOffset, buffer.byteLength)
 
   // Find End of Central Directory Record. Scan from the end; comment is usually empty.
@@ -156,24 +166,47 @@ export function readZip(buffer: Uint8Array): ZipEntry[] {
 
   for (let i = 0; i < cdEntries; i++) {
     if (dv.getUint32(p, true) !== CD_SIG) throw new Error('readZip: bad central directory entry')
+    const flags = dv.getUint16(p + 8, true)
     const compression = dv.getUint16(p + 10, true)
+    // Sizes come from the central directory: with flag bit 3 the local
+    // header's are zero and the real ones trail the data.
     const compSize = dv.getUint32(p + 20, true)
     const uncompSize = dv.getUint32(p + 24, true)
     const nameLen = dv.getUint16(p + 28, true)
     const extraLen = dv.getUint16(p + 30, true)
     const commentLen = dv.getUint16(p + 32, true)
     const localOffset = dv.getUint32(p + 42, true)
-    if (compression !== 0) throw new Error('readZip: only STORE compression is supported')
-    if (compSize !== uncompSize) throw new Error('readZip: size mismatch on STORE entry')
 
     const name = new TextDecoder().decode(buffer.subarray(p + 46, p + 46 + nameLen))
+
+    if (flags & 1) throw new Error(`readZip: ${name} is encrypted`)
+    if (compSize === ZIP32_MAX || uncompSize === ZIP32_MAX || localOffset === ZIP32_MAX) {
+      throw new Error('readZip: zip64 archives are not supported')
+    }
+    if (compression !== STORE && compression !== DEFLATE) {
+      throw new Error(`readZip: ${name} uses unsupported compression (method ${compression})`)
+    }
+    if (compression === STORE && compSize !== uncompSize) {
+      throw new Error('readZip: size mismatch on STORE entry')
+    }
 
     // Jump to local file header to find the actual data offset
     if (dv.getUint32(localOffset, true) !== LFH_SIG) throw new Error('readZip: bad local header')
     const lhNameLen = dv.getUint16(localOffset + 26, true)
     const lhExtraLen = dv.getUint16(localOffset + 28, true)
     const dataStart = localOffset + 30 + lhNameLen + lhExtraLen
-    const data = buffer.subarray(dataStart, dataStart + uncompSize)
+    if (dataStart + compSize > buffer.length) throw new Error(`readZip: ${name} runs past the end of the file`)
+    const raw = buffer.subarray(dataStart, dataStart + compSize)
+
+    let data = raw
+    if (compression === DEFLATE) {
+      try {
+        data = await inflateRaw(raw)
+      } catch {
+        throw new Error(`readZip: ${name} is corrupt (could not decompress)`)
+      }
+      if (data.length !== uncompSize) throw new Error(`readZip: ${name} is corrupt (size mismatch)`)
+    }
 
     entries.push({ name, data })
     p += 46 + nameLen + extraLen + commentLen

@@ -1785,10 +1785,11 @@ export default function App() {
     }
   }, [refreshRecents])
 
-  const loadFromBuffer = useCallback((buffer: Uint8Array, path: string) => {
+  /** Never rejects: a file that fails to load is reported with a toast. */
+  const loadFromBuffer = useCallback(async (buffer: Uint8Array, path: string) => {
     const assetUrls = new Map<string, string>()
     try {
-      const { manifest, assetBlobs } = deserializeProject(buffer)
+      const { manifest, assetBlobs } = await deserializeProject(buffer)
       for (const [id, blob] of assetBlobs) {
         assetUrls.set(id, URL.createObjectURL(blob))
       }
@@ -1853,7 +1854,7 @@ export default function App() {
       const result = await window.electronAPI.openFile({ filters: VPOST_FILTER })
       if (!result) return
       if (!(await confirmReplaceDocument('opening another project'))) return
-      loadFromBuffer(result.buffer, result.path)
+      await loadFromBuffer(result.buffer, result.path)
       void refreshRecents()
     } catch (err) {
       console.error('[open] failed:', err)
@@ -1989,7 +1990,7 @@ export default function App() {
       // mac, where refreshRecents short-circuits).
       void refreshRecents()
       void confirmReplaceDocument('opening another project').then((ok) => {
-        if (ok) loadFromBuffer(buffer, path)
+        if (ok) return loadFromBuffer(buffer, path)
       })
     })
     // Save-on-quit orchestration. Main asks if we're dirty (with a 1.5s

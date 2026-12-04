@@ -131,7 +131,7 @@ describe('serializeProject / deserializeProject round-trip', () => {
     const file = await serializeProject(input, async () => {
       throw new Error('should not be called')
     })
-    const { manifest, assetBlobs } = deserializeProject(new Uint8Array(await file.arrayBuffer()))
+    const { manifest, assetBlobs } = await deserializeProject(new Uint8Array(await file.arrayBuffer()))
     expect(manifest.assets).toHaveLength(0)
     expect(assetBlobs.size).toBe(0)
     expect(manifest.items[0]!.text).toBe('Hello')
@@ -151,7 +151,7 @@ describe('serializeProject / deserializeProject round-trip', () => {
       return pngBlob()
     })
     expect(requested).toEqual(['blob:orig-1'])
-    const { manifest } = deserializeProject(new Uint8Array(await file.arrayBuffer()))
+    const { manifest } = await deserializeProject(new Uint8Array(await file.arrayBuffer()))
     expect(manifest.assets).toHaveLength(1)
     expect(manifest.items[0]!.assetId).toBeUndefined()
 
@@ -165,7 +165,7 @@ describe('serializeProject / deserializeProject round-trip', () => {
     const file = await serializeProject(makeInput([], { preview }), async () => pngBlob())
     // preview.png is not a manifest asset, but must be present in the archive
     const bytes = new Uint8Array(await file.arrayBuffer())
-    const { manifest } = deserializeProject(bytes)
+    const { manifest } = await deserializeProject(bytes)
     expect(manifest.assets).toHaveLength(0)
     const text = new TextDecoder('latin1').decode(bytes)
     expect(text).toContain('preview.png')
@@ -176,13 +176,13 @@ describe('deserializeProject error handling', () => {
   it('rejects archives without project.json', async () => {
     const zip = await createZip([{ name: 'foo.txt', data: new Blob(['x']) }])
     const bytes = new Uint8Array(await zip.arrayBuffer())
-    expect(() => deserializeProject(bytes)).toThrow(/missing project\.json/)
+    await expect(deserializeProject(bytes)).rejects.toThrow(/missing project\.json/)
   })
 
   it('rejects invalid JSON manifests', async () => {
     const zip = await createZip([{ name: 'project.json', data: new Blob(['{not json']) }])
     const bytes = new Uint8Array(await zip.arrayBuffer())
-    expect(() => deserializeProject(bytes)).toThrow(/not valid JSON/)
+    await expect(deserializeProject(bytes)).rejects.toThrow(/not valid JSON/)
   })
 
   it('rejects unknown formats', async () => {
@@ -190,7 +190,7 @@ describe('deserializeProject error handling', () => {
       { name: 'project.json', data: new Blob([JSON.stringify({ format: 'other', version: 1 })]) },
     ])
     const bytes = new Uint8Array(await zip.arrayBuffer())
-    expect(() => deserializeProject(bytes)).toThrow(/Unsupported file format/)
+    await expect(deserializeProject(bytes)).rejects.toThrow(/Unsupported file format/)
   })
 
   it('rejects manifests from a newer app version', async () => {
@@ -198,7 +198,7 @@ describe('deserializeProject error handling', () => {
       { name: 'project.json', data: new Blob([JSON.stringify({ format: 'vpost', version: VPOST_VERSION + 1 })]) },
     ])
     const bytes = new Uint8Array(await zip.arrayBuffer())
-    expect(() => deserializeProject(bytes)).toThrow(/Unsupported project version/)
+    await expect(deserializeProject(bytes)).rejects.toThrow(/Unsupported project version/)
   })
 
   it('rejects archives with a missing asset file', async () => {
@@ -217,7 +217,7 @@ describe('deserializeProject error handling', () => {
       { name: 'project.json', data: new Blob([JSON.stringify(manifest)]) },
     ])
     const bytes = new Uint8Array(await zip.arrayBuffer())
-    expect(() => deserializeProject(bytes)).toThrow(/Missing asset in archive/)
+    await expect(deserializeProject(bytes)).rejects.toThrow(/Missing asset in archive/)
   })
 })
 
