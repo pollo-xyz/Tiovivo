@@ -10,6 +10,8 @@ name: Build
 #   git tag vX.Y.Z+mac && git push origin vX.Y.Z+mac
 # The "+mac" suffix is only the trigger; the release is named vX.Y.Z (suffix stripped).
 # You can also run it from the Actions tab (workflow_dispatch) against an existing tag.
+# A test build that publishes nothing: workflow_dispatch with publish off; "tag"
+# may then be a branch. The signed installers stay on the run as artifacts.
 #
 # NOTE: GitHub Actions tag filters treat "+" as a special glob char, so the filter
 # below is "v*mac" (which matches vX.Y.Z+mac). Do NOT change it to "v*+mac".
@@ -21,9 +23,14 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Existing version tag to build both platforms for, e.g. v0.5.3"
+        description: "Existing version tag to build both platforms for, e.g. v0.5.3 (or a branch, with publish off)"
         required: true
         type: string
+      publish:
+        description: "Publish the GitHub release. Off = test build; installers are kept as run artifacts."
+        required: false
+        type: boolean
+        default: true
 
 permissions:
   contents: write
@@ -51,13 +58,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # macos-15, not macos-latest: on the macOS 26 image, electron-builder
-        # 26.8's signing step fails ("SecKeychainUnlock: The user name or
-        # passphrase you entered is not correct"). It passes the certificate
-        # password to `security set-key-partition-list -k` instead of its temp
-        # keychain's password, and macOS 26 now checks it. Fixed upstream in
-        # electron-builder 26.18; once upgraded, this can go back to latest.
-        os: [macos-15, windows-latest]
+        # macOS 26 images need electron-builder 26.18+. Older versions pass the
+        # certificate password to `security set-key-partition-list -k` instead
+        # of the temp keychain's password, which macOS 26 now checks, and
+        # signing fails with "SecKeychainUnlock: The user name or passphrase
+        # you entered is not correct".
+        os: [macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     outputs:
       sha: ${{ steps.rev.outputs.sha }}
@@ -109,14 +115,16 @@ jobs:
             release/*.blockmap
             release/latest*.yml
           if-no-files-found: ignore
+          # Releases carry their own copies; ~700 MB a run needn't linger.
+          retention-days: 7
 
   # ONE job publishes, after both platforms built — two matrix jobs racing to
   # create the same release could fail or produce duplicates.
   release:
     needs: [prepare, build]
     # Like the old per-platform upload: a failed platform doesn't block the
-    # other one's installers from shipping.
-    if: ${{ !cancelled() && needs.prepare.result == 'success' }}
+    # other one's installers from shipping. Test builds (publish off) stop here.
+    if: ${{ !cancelled() && needs.prepare.result == 'success' && (github.event_name == 'push' || inputs.publish) }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
