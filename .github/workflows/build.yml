@@ -51,7 +51,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, windows-latest]
+        # macos-15, not macos-latest: on the macOS 26 image, electron-builder
+        # 26.8's signing step fails ("SecKeychainUnlock: The user name or
+        # passphrase you entered is not correct"). It passes the certificate
+        # password to `security set-key-partition-list -k` instead of its temp
+        # keychain's password, and macOS 26 now checks it. Fixed upstream in
+        # electron-builder 26.18; once upgraded, this can go back to latest.
+        os: [macos-15, windows-latest]
     runs-on: ${{ matrix.os }}
     outputs:
       sha: ${{ steps.rev.outputs.sha }}
