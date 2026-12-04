@@ -25,6 +25,10 @@ import { serializeProject, deserializeProject, hydrateItems } from './lib/projec
 import { generateProjectPreview } from './lib/thumbnail'
 import { FALLBACK_FONTS, listSystemFonts } from './lib/fonts'
 import { detectVideoFps, fpsRoughlyEqual, roundToCommonFps } from './lib/detectVideoFps'
+import {
+  EXPORT_QUALITIES, EXPORT_QUALITY_HINT, EXPORT_QUALITY_LABEL, jpegQuality, loadExportQuality, saveExportQuality,
+  type ExportQuality,
+} from './lib/exportQuality'
 import { videoElements } from './lib/videoRegistry'
 import { hasMotion } from './lib/effects'
 import EffectsPanel from './components/EffectsPanel'
@@ -170,15 +174,15 @@ function formatElapsed(ms: number): string {
  *  helper in EditorStage.tsx; shared here so every panel slider can use the
  *  same look without duplicating the math. */
 /** Re-encode a slide PNG as JPEG (photo-mode export: smaller files, and
- *  what TikTok / Instagram re-compress to anyway). */
-async function pngToJpeg(png: Blob): Promise<Blob> {
+ *  what TikTok / Instagram re-compress to anyway). `quality` is 0–1. */
+async function pngToJpeg(png: Blob, quality: number): Promise<Blob> {
   const bmp = await createImageBitmap(png)
   const canvas = document.createElement('canvas')
   canvas.width = bmp.width
   canvas.height = bmp.height
   canvas.getContext('2d')!.drawImage(bmp, 0, 0)
   bmp.close()
-  const out = await new Promise<Blob | null>((res) => canvas.toBlob(res, 'image/jpeg', 0.94))
+  const out = await new Promise<Blob | null>((res) => canvas.toBlob(res, 'image/jpeg', quality))
   if (!out) throw new Error('JPEG encoding failed')
   return out
 }
@@ -992,6 +996,15 @@ export default function App() {
   // What Export produces: a file per slide, JPEG stills, or one video.
   const [exportMode, setExportMode] = useState<ExportMode>('slides')
   const [reelTransition, setReelTransition] = useState<ReelTransition>('fade')
+  // Video rate control + JPEG quality. An app preference (localStorage), so
+  // it sticks across documents; read through a ref by the export flows.
+  const [exportQuality, setExportQualityState] = useState<ExportQuality>(loadExportQuality)
+  const exportQualityRef = useRef(exportQuality)
+  exportQualityRef.current = exportQuality
+  const setExportQuality = useCallback((q: ExportQuality) => {
+    setExportQualityState(q)
+    saveExportQuality(q)
+  }, [])
   const [viewOpen, setViewOpen] = useState(false)
   const gifPickerAnchorRef = useRef<HTMLButtonElement>(null)
   const [viewport, setViewport] = useState({ w: 920, h: 640 })
@@ -1371,6 +1384,7 @@ export default function App() {
   const exportAll = useCallback(async (
     auto?: { dir: string; prefix: string },
     mode: 'slides' | 'photos' = 'slides',
+    quality: ExportQuality = exportQualityRef.current,
   ): Promise<{ written: string[]; videoErrors: number } | undefined> => {
     const st = useTiovivoStore.getState()
     if (!st.slides.length || !stageRef.current) return
@@ -1506,6 +1520,7 @@ export default function App() {
               projectFps,
               (pct) => setExportProgress(`Encoding slide ${i + 1}: ${Math.round(pct)}%${encoderSuffix}`),
               (dataUrl) => setExportPreview(dataUrl),
+              quality,
             )
             if (result) written.push(filename)
             else videoErrors++
@@ -1522,7 +1537,7 @@ export default function App() {
           const png = mode === 'photos'
             ? await stageRef.current!.exportSlideStill(slideId)
             : await stageRef.current!.exportSlidePng(slideId)
-          const blob = png && mode === 'photos' ? await pngToJpeg(png) : png
+          const blob = png && mode === 'photos' ? await pngToJpeg(png, jpegQuality(quality)) : png
           if (blob) {
             const filename = `${prefix}${slideNameSeg}_${n}.${mode === 'photos' ? 'jpg' : 'png'}`
             pngFiles.push({
@@ -1564,6 +1579,7 @@ export default function App() {
   const exportReel = useCallback(async (
     transition: ReelTransition,
     auto?: { dir: string; prefix: string },
+    quality: ExportQuality = exportQualityRef.current,
   ): Promise<string | null> => {
     const api = window.electronAPI
     if (!stageRef.current) return null
@@ -1584,7 +1600,7 @@ export default function App() {
       setExportProgress('Encoding video: 0%')
       const result = await stageRef.current.exportDeckVideo(
         outputPath,
-        { transition, fps: 30 },
+        { transition, fps: 30, quality },
         (pct) => setExportProgress(`Encoding video: ${Math.round(pct)}%`),
         (dataUrl) => setExportPreview(dataUrl),
       )
@@ -1653,6 +1669,7 @@ export default function App() {
           slideFps,
           (pct) => setExportProgress(`Encoding slide ${idx + 1}: ${Math.round(pct)}%`),
           (dataUrl) => setExportPreview(dataUrl),
+          exportQualityRef.current,
         )
         if (!result) toast('Video export failed. Check the dev console for details.', { kind: 'error' })
       } else {
@@ -1921,12 +1938,14 @@ export default function App() {
       isBusy: () => exportingRef.current,
       projectPath: () => projectPathRef.current,
       saveTo: (path) => handleSave(false, path ?? undefined),
-      exportTo: async (dir, prefix, as, transition) => {
+      exportTo: async (dir, prefix, as, transition, quality) => {
+        // Unset = whatever the person picked in the Export menu.
+        const q = quality ?? exportQualityRef.current
         if (as === 'video') {
-          const file = await exportReel(transition, { dir, prefix })
+          const file = await exportReel(transition, { dir, prefix }, q)
           return { written: file ? [`${prefix}_video.mp4`] : [], videoErrors: file ? 0 : 1 }
         }
-        return (await exportAll({ dir, prefix }, as)) ?? { written: [], videoErrors: 0 }
+        return (await exportAll({ dir, prefix }, as, q)) ?? { written: [], videoErrors: 0 }
       },
       newProject: () => {
         useTiovivoStore.getState().resetProject()
@@ -2564,6 +2583,30 @@ export default function App() {
                 </div>
               </label>
             )}
+            {/* A div, not a label: a label wrapping buttons clicks the first
+                one when its text is clicked. */}
+            <div className="field" style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+              <span style={{ flex: 1 }}>Quality</span>
+              <div className="app__presets" role="group" aria-label="Export quality">
+                {EXPORT_QUALITIES.map((q) => (
+                  <button
+                    key={q}
+                    type="button"
+                    className={`btn ${exportQuality === q ? 'btn--seg-active' : ''}`}
+                    aria-pressed={exportQuality === q}
+                    onClick={() => setExportQuality(q)}
+                    title={EXPORT_QUALITY_HINT[q]}
+                  >
+                    {EXPORT_QUALITY_LABEL[q]}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <p className="hint" style={{ marginTop: 4 }}>
+              {exportMode === 'photos'
+                ? `JPEG at ${Math.round(jpegQuality(exportQuality) * 100)}% quality.`
+                : EXPORT_QUALITY_HINT[exportQuality] + (exportMode === 'slides' ? ' PNGs are always lossless.' : '')}
+            </p>
             <p className="hint" style={{ marginTop: 6 }}>
               {exportMode === 'video' ? 'File: ' : 'Files: '}<code style={{ fontFamily: 'var(--mono)' }}>
                 {(sanitizeFilename(exportPrefix.trim()) || 'tiovivo')}

@@ -80,6 +80,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
     fps: number
     duration: number
     outputPath: string
+    /** Rate-control preset; main defaults to 'standard'. */
+    quality?: 'standard' | 'high' | 'max'
   }) => ipcRenderer.invoke('start-video-encode', options),
 
   /** Send a raw RGBA frame to the encoding session. The promise resolves

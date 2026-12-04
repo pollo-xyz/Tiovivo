@@ -174,7 +174,8 @@ async function probeEncoder(): Promise<EncoderName> {
         '-video_size', `${PROBE_W}x${PROBE_H}`,
         '-framerate', '30',
         '-i', 'pipe:0',
-        ...encoderArgs(enc),
+        ...videoFilterArgs(enc),
+        ...encoderArgs(enc, 'standard'),
         '-frames:v', String(PROBE_FRAMES),
         '-f', 'null', '-',
       ], stdin)
@@ -350,56 +351,107 @@ ipcMain.handle('get-encoder-diagnostics', async (): Promise<EncoderDiagnostics |
   return cachedDiagnostics
 })
 
-/** Build ffmpeg args tail (codec + quality flags) for the chosen encoder. */
-function encoderArgs(enc: EncoderName): string[] {
+/** Export quality the person picked in the Export menu. */
+type ExportQuality = 'standard' | 'high' | 'max'
+const isExportQuality = (q: unknown): q is ExportQuality =>
+  q === 'standard' || q === 'high' || q === 'max'
+
+/** Pixel format each encoder takes: QSV wants nv12, the rest yuv420p. */
+function encoderPixFmt(enc: EncoderName): string {
+  return enc === 'h264_qsv' ? 'nv12' : 'yuv420p'
+}
+
+/** Frames arrive as sRGB rgba. Convert them with BT.709 maths and tag the
+ *  file BT.709 too. swscale's default is BT.601, left untagged, and players
+ *  (Chromium, QuickTime, the social apps) read untagged HD as BT.709: reds
+ *  drifted orange and greens went dull by up to 27/255. The crop trims an
+ *  odd pixel, since yuv420p needs even sizes (an odd custom size like
+ *  1081×1350 made ffmpeg bail on the first frame); it's a no-op otherwise. */
+function videoFilterArgs(enc: EncoderName): string[] {
+  return [
+    '-vf',
+    'crop=trunc(iw/2)*2:trunc(ih/2)*2:0:0,' +
+      `scale=out_color_matrix=bt709:out_range=tv,format=${encoderPixFmt(enc)}`,
+    '-colorspace', 'bt709',
+    '-color_primaries', 'bt709',
+    '-color_trc', 'bt709',
+    '-color_range', 'tv',
+  ]
+}
+
+/** Codec + rate-control flags for the chosen encoder and quality.
+ *
+ *  Every encoder runs in constant-quality mode with room to spend bits on
+ *  hard frames. Measured on a 1080×1920 clip with a detailed zoom and
+ *  moving text (Y-PSNR, mean / worst frame):
+ *   - Old NVENC (-rc vbr -cq 20, no bitrate given): the driver's default
+ *     cap held it near 9.5 Mbps, and busy frames fell to 24 dB, visibly
+ *     blocky. Standard: 49.9 / 35.3, High: 51.7 / 39.0, Max: 54.1 / 41.5.
+ *   - Old VideoToolbox (-b:v 8M) averaged 5.2 Mbps, worst frame 23.8 dB.
+ *     Its constant-quality -q:v (Apple Silicon only) holds 38–48 dB.
+ *   - libx264 Standard: 49.4 / 39.2, High: 51.2 / 42.1, Max: 53.9 / 46.6.
+ *  Capture, not encoding, sets export speed, so the slower presets cost
+ *  little time. QSV and AMF couldn't be measured on the dev machines:
+ *  their numbers follow the same steps. */
+function encoderArgs(enc: EncoderName, quality: ExportQuality): string[] {
+  const pick = <T>(standard: T, high: T, max: T): T =>
+    quality === 'max' ? max : quality === 'high' ? high : standard
+  const pixFmt = ['-pix_fmt', encoderPixFmt(enc)]
   switch (enc) {
     case 'h264_nvenc':
-      // p4 is the "medium-ish" NVENC preset (quality/speed balance).
-      // -cq is constant-quality (CRF-equivalent) for VBR.
+      // -cq alone is not enough: without a bitrate the driver applies a
+      // low default ceiling. -b:v/-maxrate here are headroom, not targets.
       return [
         '-c:v', 'h264_nvenc',
-        '-preset', 'p4',
+        '-preset', pick('p5', 'p7', 'p7'),
+        '-tune', 'hq',
         '-rc', 'vbr',
-        '-cq', '20',
-        '-pix_fmt', 'yuv420p',
+        '-cq', pick('19', '16', '12'),
+        '-b:v', pick('20M', '40M', '80M'),
+        '-maxrate', pick('40M', '80M', '150M'),
+        '-bufsize', pick('80M', '160M', '300M'),
+        '-spatial-aq', '1',
+        '-rc-lookahead', pick('20', '32', '32'),
+        '-profile:v', 'high',
+        ...pixFmt,
       ]
     case 'h264_qsv':
-      // Intel QSV. nv12 is its native pixel format — ffmpeg auto-converts.
+      // Intel QSV: -global_quality without a bitrate is its ICQ mode.
       return [
         '-c:v', 'h264_qsv',
-        '-preset', 'veryfast',
-        '-global_quality', '23',
-        '-pix_fmt', 'nv12',
+        '-preset', pick('medium', 'slower', 'veryslow'),
+        '-global_quality', pick('20', '16', '12'),
+        '-profile:v', 'high',
+        ...pixFmt,
       ]
     case 'h264_amf':
       return [
         '-c:v', 'h264_amf',
-        '-quality', 'speed',
+        '-quality', pick('balanced', 'quality', 'quality'),
         '-rc', 'cqp',
-        '-qp_i', '20',
-        '-qp_p', '22',
-        '-pix_fmt', 'yuv420p',
+        '-qp_i', pick('17', '14', '10'),
+        '-qp_p', pick('19', '16', '12'),
+        '-profile:v', 'high',
+        ...pixFmt,
       ]
     case 'h264_videotoolbox':
-      // Apple's hardware encoder. Bitrate-based for cross-version compat
-      // (constant-quality on videotoolbox is macOS 10.15+ only, and the
-      // exact -q:v scale shifted around). 8 Mbps at typical slide sizes
-      // (1080×1350) is visually high-quality without being huge.
+      // Bitrate mode undershoots and starves busy frames (see above), so
+      // use constant quality. On Intel Macs -q:v is refused: the probe
+      // fails and export falls back to libx264.
       return [
         '-c:v', 'h264_videotoolbox',
-        '-b:v', '8M',
+        '-q:v', pick('70', '80', '90'),
         '-profile:v', 'high',
-        '-pix_fmt', 'yuv420p',
+        ...pixFmt,
       ]
     case 'libx264':
     default:
-      // superfast was chosen over fast: ~2× faster, +10–25% file size at
-      // the same CRF. CRF bumped from 18 → 20 to claw most of that back.
       return [
         '-c:v', 'libx264',
-        '-preset', 'superfast',
-        '-crf', '20',
-        '-pix_fmt', 'yuv420p',
+        '-preset', pick('fast', 'slow', 'slow'),
+        '-crf', pick('18', '15', '10'),
+        '-profile:v', 'high',
+        ...pixFmt,
       ]
   }
 }
@@ -1102,9 +1154,11 @@ ipcMain.handle('start-video-encode', async (_event, options: {
   fps: number
   duration: number
   outputPath: string
+  quality?: ExportQuality
 }) => {
   const ffmpeg = getFfmpegPath()
   const { sessionId, width, height, fps, outputPath } = options
+  const quality: ExportQuality = isExportQuality(options.quality) ? options.quality : 'standard'
   if (!isKnownFile(outputPath) && !isInKnownDir(outputPath)) {
     throw new Error('Refusing to encode to a path that was not chosen by the user')
   }
@@ -1117,11 +1171,8 @@ ipcMain.handle('start-video-encode', async (_event, options: {
     '-video_size', `${width}x${height}`,
     '-framerate', String(fps),
     '-i', 'pipe:0',
-    // yuv420p (every H.264 encoder here) needs even dimensions — an odd
-    // custom size (e.g. 1081×1350) made ffmpeg bail on the first frame.
-    // Trim the odd pixel; a no-op for even sizes.
-    '-vf', 'crop=trunc(iw/2)*2:trunc(ih/2)*2:0:0',
-    ...encoderArgs(encoder),
+    ...videoFilterArgs(encoder),
+    ...encoderArgs(encoder, quality),
     '-movflags', '+faststart',
     // Absolute path: a value starting with '-' can't be read as an option.
     path.resolve(outputPath),
@@ -1186,7 +1237,8 @@ ipcMain.handle('start-video-encode', async (_event, options: {
   // would otherwise be an unhandled rejection.
   session.promise.catch(() => {})
 
-  return { ok: true, encoder }
+  console.log(`[ffmpeg:${sessionId.slice(0, 8)}] ${width}×${height} @ ${fps} fps, ${encoder}, quality=${quality}`)
+  return { ok: true, encoder, quality }
 })
 
 /** Kill a session's ffmpeg and delete its partial output. */

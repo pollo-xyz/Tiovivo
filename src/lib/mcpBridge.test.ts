@@ -125,6 +125,15 @@ describe('mcp bridge', () => {
     expect(seen).toEqual(['slides/fade', 'video/push', 'photos/fade'])
   })
 
+  it('passes a valid export quality through and leaves anything else to the app', async () => {
+    const seen: (string | undefined)[] = []
+    const ctx = makeCtx({ exportTo: async (_d, _p, _as, _t, quality) => { seen.push(quality); return { written: ['x'], videoErrors: 0 } } })
+    await call('export', { dirPath: 'd', prefix: 'p', quality: 'max' }, ctx, false)
+    await call('export', { dirPath: 'd', prefix: 'p', quality: 'ultra' }, ctx, false)
+    await call('export', { dirPath: 'd', prefix: 'p' }, ctx, false)
+    expect(seen).toEqual(['max', undefined, undefined])
+  })
+
   it('reorder_layers demands every id on the slide exactly once', async () => {
     await call('add_items', { items: [{ type: 'text', text: 'A' }, { type: 'shape' }] })
     const [a, b] = store().items.map((i) => i.id)

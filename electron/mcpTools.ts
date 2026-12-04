@@ -253,6 +253,10 @@ export const TOOLS: McpToolDef[] = [
         prefix: { type: 'string', description: "File name prefix, e.g. 'launch' → launch_01.png." },
         as: { enum: ['slides', 'photos', 'video'] },
         transition: { enum: ['cut', 'fade', 'push'], description: "Between slides, for as: 'video'. Default fade." },
+        quality: {
+          enum: ['standard', 'high', 'max'],
+          description: "Video and JPEG quality. 'high' keeps more detail in busy motion (~1.5× file size); 'max' is near-lossless (~2×). PNGs are always lossless. Default: the person's choice in the Export menu.",
+        },
       },
     },
   },

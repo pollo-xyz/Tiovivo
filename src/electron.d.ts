@@ -1,3 +1,6 @@
+/** Export quality: video rate control and JPEG quality (PNG is lossless). */
+export type ExportQuality = 'standard' | 'high' | 'max'
+
 export interface McpStatus {
   enabled: boolean
   running: boolean
@@ -67,7 +70,9 @@ export interface ElectronAPI {
     fps: number
     duration: number
     outputPath: string
-  }) => Promise<{ ok: boolean; encoder: string }>
+    /** Rate-control preset; main defaults to 'standard'. */
+    quality?: ExportQuality
+  }) => Promise<{ ok: boolean; encoder: string; quality?: ExportQuality }>
 
   videoFrame: (options: {
     sessionId: string

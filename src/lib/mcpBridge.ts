@@ -12,6 +12,7 @@ import type { BgVibe } from './bgVibe'
 import { generateProjectPreview } from './thumbnail'
 import { resolveWorkspaceBg, useThemeStore } from './theme'
 import { useBrandStore } from './brand'
+import { isExportQuality, type ExportQuality } from './exportQuality'
 
 export interface McpToolResult {
   json?: unknown
@@ -31,6 +32,8 @@ export interface McpContext {
     prefix: string,
     as: 'slides' | 'photos' | 'video',
     transition: 'cut' | 'fade' | 'push',
+    /** Unset = the person's choice in the Export menu. */
+    quality?: ExportQuality,
   ) => Promise<{ written: string[]; videoErrors: number }>
   newProject: () => void
   listFonts: () => Promise<string[]>
@@ -521,7 +524,8 @@ export async function runMcpTool(
       const dir = String(args.dirPath)
       const as = args.as === 'photos' || args.as === 'video' ? args.as : 'slides'
       const transition = args.transition === 'cut' || args.transition === 'push' ? args.transition : 'fade'
-      const { written, videoErrors } = await ctx.exportTo(dir, String(args.prefix ?? 'tiovivo'), as, transition)
+      const quality = isExportQuality(args.quality) ? args.quality : undefined
+      const { written, videoErrors } = await ctx.exportTo(dir, String(args.prefix ?? 'tiovivo'), as, transition, quality)
       if (written.length === 0) throw new Error('Nothing was exported — no slide is export-enabled, or every slide failed.')
       return {
         json: {

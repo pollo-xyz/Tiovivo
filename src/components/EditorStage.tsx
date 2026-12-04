@@ -15,6 +15,7 @@ import { useThemeStore, resolveWorkspaceBg, type ThemeName } from '../lib/theme'
 import { snapPosition, snapResize, type GuideLine } from '../lib/snapping'
 import { createGifAnimator, setGifTimeScale, type GifAnimator } from '../lib/gifAnimator'
 import { createExportPace, mountVideosForCapture, seekVideo, type ExportPace } from '../lib/exportPace'
+import type { ExportQuality } from '../lib/exportQuality'
 import { coverImageElements, videoElements } from '../lib/videoRegistry'
 import { bgVibeHash, renderBgVibe, type BgVibe } from '../lib/bgVibe'
 import { glowShadow, hasEntrance, hasMotion, loopSeconds, plainText } from '../lib/effects'
@@ -2445,6 +2446,7 @@ export interface EditorStageHandle {
      *  frame, roughly every 500 ms. Used to show a live preview during
      *  export without sending every frame back to the renderer. */
     onPreviewFrame?: (dataUrl: string) => void,
+    quality?: ExportQuality,
   ) => Promise<string | null>
   /** A still of one slide: like exportSlidePng, but a video shows its
    *  cover frame rather than wherever playback happens to be. */
@@ -2453,7 +2455,7 @@ export interface EditorStageHandle {
    *  animations and a transition between slides. */
   exportDeckVideo: (
     outputPath: string,
-    opts: { fps?: number; transition: 'cut' | 'fade' | 'push' },
+    opts: { fps?: number; transition: 'cut' | 'fade' | 'push'; quality?: ExportQuality },
     onProgress?: (pct: number) => void,
     onPreviewFrame?: (dataUrl: string) => void,
   ) => Promise<string | null>
@@ -3549,6 +3551,7 @@ const EditorStage = forwardRef<
       fps = 30,
       onProgress?: (pct: number) => void,
       onPreviewFrame?: (dataUrl: string) => void,
+      quality: ExportQuality = 'standard',
     ): Promise<string | null> => {
       if (!window.electronAPI) return null
       const stage = stageRef.current
@@ -3619,6 +3622,7 @@ const EditorStage = forwardRef<
             fps,
             duration: maxDuration,
             outputPath,
+            quality,
           })
           const ps = stage.scaleX(), pp = stage.position()
           stage.scale({ x: 1, y: 1 }); stage.position({ x: 0, y: 0 })
@@ -3719,10 +3723,11 @@ const EditorStage = forwardRef<
           fps,
           duration: maxDuration,
           outputPath,
+          quality,
         })
         console.log(
           `[export] slide ${idx + 1}: ${W}×${H} ${fps}fps, ${totalFrames} frames, ` +
-          `encoder=${(startResult as { encoder?: string }).encoder ?? 'unknown'}`,
+          `encoder=${startResult.encoder ?? 'unknown'}, quality=${quality}`,
         )
 
         // Save & reset stage transform
@@ -4057,7 +4062,7 @@ const EditorStage = forwardRef<
   const exportDeckVideo = useCallback(
     async (
       outputPath: string,
-      opts: { fps?: number; transition: 'cut' | 'fade' | 'push' },
+      opts: { fps?: number; transition: 'cut' | 'fade' | 'push'; quality?: ExportQuality },
       onProgress?: (pct: number) => void,
       onPreviewFrame?: (dataUrl: string) => void,
     ): Promise<string | null> => {
@@ -4111,6 +4116,7 @@ const EditorStage = forwardRef<
       try {
         await api.startVideoEncode({
           sessionId, width: W, height: H, fps, duration: totalFrames / fps, outputPath,
+          quality: opts.quality ?? 'standard',
         })
         stage.scale({ x: 1, y: 1 }); stage.position({ x: 0, y: 0 })
         restoreChrome = hideChromeForCapture()
